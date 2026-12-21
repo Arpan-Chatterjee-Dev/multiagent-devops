@@ -1,0 +1,22 @@
+{
+  "_shipyard_note": "TRIMMED example of a `pull_request` webhook (action=opened). Headers that come with it: X-GitHub-Event: pull_request, X-GitHub-Delivery: <uuid>, X-Hub-Signature-256: sha256=<hmac>. Replace YOUR_USER / numbers with values from your repo, or better: record real deliveries with your webhook endpoint and replay those.",
+  "action": "opened",
+  "number": 9,
+  "pull_request": {
+    "number": 9,
+    "state": "open",
+    "title": "feat: list merchants by city for the ops dashboard",
+    "body": "## What changed\nNew `merchants_by_city()` ...",
+    "user": {"login": "YOUR_USER", "type": "User"},
+    "draft": false,
+    "head": {"ref": "feature/merchants-by-city", "sha": "0000000000000000000000000000000000000000", "repo": {"full_name": "YOUR_USER/your-repo"}},
+    "base": {"ref": "main", "sha": "1111111111111111111111111111111111111111", "repo": {"full_name": "YOUR_USER/your-repo"}},
+    "additions": 24,
+    "deletions": 2,
+    "changed_files": 3,
+    "html_url": "https://github.com/YOUR_USER/your-repo/pull/9"
+  },
+  "repository": {"full_name": "YOUR_USER/your-repo", "default_branch": "main", "private": false},
+  "installation": {"id": 12345678},
+  "sender": {"login": "YOUR_USER", "type": "User"}
+}

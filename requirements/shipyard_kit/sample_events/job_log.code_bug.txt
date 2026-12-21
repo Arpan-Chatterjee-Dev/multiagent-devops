@@ -1,0 +1,45 @@
+2026-12-11T09:14:02.1183457Z ##[group]Run actions/checkout@v4
+2026-12-11T09:14:02.1184120Z with:
+2026-12-11T09:14:02.1184560Z   repository: YOUR_USER/your-repo
+2026-12-11T09:14:03.0021457Z ##[endgroup]
+2026-12-11T09:14:05.4410021Z ##[group]Run actions/setup-python@v5
+2026-12-11T09:14:05.4411302Z Successfully set up CPython (3.12.8)
+2026-12-11T09:14:06.1022871Z ##[endgroup]
+2026-12-11T09:14:06.1101234Z ##[group]Run pip install -r requirements.txt -r requirements-dev.txt
+2026-12-11T09:14:06.1102291Z [36;1mpip install -r requirements.txt -r requirements-dev.txt[0m
+2026-12-11T09:14:12.8830012Z Successfully installed annotated-types-0.7.0 anyio-4.7.0 fastapi-0.115.6 httpx-0.28.1 pydantic-2.10.3 pytest-8.3.4 ruff-0.8.4 starlette-0.41.3 uvicorn-0.32.1
+2026-12-11T09:14:13.0011111Z ##[endgroup]
+2026-12-11T09:14:13.0120034Z ##[group]Run pytest -q
+2026-12-11T09:14:13.0121200Z [36;1mpytest -q[0m
+2026-12-11T09:14:14.2209931Z .F..............F....F...                                                [100%]
+2026-12-11T09:14:14.2212022Z =================================== FAILURES ===================================
+2026-12-11T09:14:14.2212534Z ______________________ test_credit_card_mdr_rounds_half_up ______________________
+2026-12-11T09:14:14.2213001Z
+2026-12-11T09:14:14.2213320Z     def test_credit_card_mdr_rounds_half_up():
+2026-12-11T09:14:14.2213651Z         # 13,111 paise x 1.80% = 235.998 paise -> 236 paise, GST 18% of 236 = 42.48 -> 42
+2026-12-11T09:14:14.2214002Z         fee = compute_fee(13_111, "credit_card")
+2026-12-11T09:14:14.2214330Z >       assert fee.mdr_paise == 236
+2026-12-11T09:14:14.2214660Z E       assert 235 == 236
+2026-12-11T09:14:14.2214991Z E        +  where 235 = FeeBreakdown(amount_paise=13111, mdr_paise=235, gst_paise=42).mdr_paise
+2026-12-11T09:14:14.2215320Z
+2026-12-11T09:14:14.2215650Z tests/test_fees.py:15: AssertionError
+2026-12-11T09:14:14.2216980Z ___________________ test_netbanking_exact_half_rounds_up ____________________
+2026-12-11T09:14:14.2217310Z
+2026-12-11T09:14:14.2217640Z     def test_netbanking_exact_half_rounds_up():
+2026-12-11T09:14:14.2217970Z         # 125 paise x 1.20% = 1.5 paise -> 2 paise
+2026-12-11T09:14:14.2218300Z >       assert compute_fee(125, "netbanking").mdr_paise == 2
+2026-12-11T09:14:14.2218630Z E       AssertionError: assert 1 == 2
+2026-12-11T09:14:14.2219300Z tests/test_fees.py:24: AssertionError
+2026-12-11T09:14:14.2219630Z ______________________________ test_fee_quote ________________________________
+2026-12-11T09:14:14.2219960Z >       assert resp.json()["mdr_paise"] == 236
+2026-12-11T09:14:14.2220290Z E       assert 235 == 236
+2026-12-11T09:14:14.2220620Z tests/test_api.py:25: AssertionError
+2026-12-11T09:14:14.2221950Z =========================== short test summary info ============================
+2026-12-11T09:14:14.2222280Z FAILED tests/test_fees.py::test_credit_card_mdr_rounds_half_up - assert 235 == 236
+2026-12-11T09:14:14.2222610Z FAILED tests/test_fees.py::test_netbanking_exact_half_rounds_up - AssertionError: assert 1 == 2
+2026-12-11T09:14:14.2222940Z FAILED tests/test_api.py::test_fee_quote - assert 235 == 236
+2026-12-11T09:14:14.2223270Z 3 failed, 22 passed in 0.61s
+2026-12-11T09:14:14.2510012Z ##[error]Process completed with exit code 1.
+2026-12-11T09:14:14.2601230Z ##[group]Post job cleanup.
+2026-12-11T09:14:14.2602001Z Cleaning up orphan processes
+2026-12-11T09:14:14.2603000Z ##[endgroup]

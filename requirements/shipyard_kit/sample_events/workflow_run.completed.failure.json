@@ -1,0 +1,24 @@
+{
+  "_shipyard_note": "TRIMMED example of a `workflow_run` webhook (action=completed, conclusion=failure). `pull_requests` is populated for PRs from branches in the same repo; it is EMPTY for PRs from forks, in which case look the PR up by head_sha. Logs are NOT in the payload: list the run's jobs, find failed steps, then download job logs.",
+  "action": "completed",
+  "workflow_run": {
+    "id": 9876543210,
+    "name": "CI",
+    "event": "pull_request",
+    "status": "completed",
+    "conclusion": "failure",
+    "run_attempt": 1,
+    "head_branch": "fix/faster-fee-rounding",
+    "head_sha": "3333333333333333333333333333333333333333",
+    "html_url": "https://github.com/YOUR_USER/your-repo/actions/runs/9876543210",
+    "jobs_url": "https://api.github.com/repos/YOUR_USER/your-repo/actions/runs/9876543210/jobs",
+    "logs_url": "https://api.github.com/repos/YOUR_USER/your-repo/actions/runs/9876543210/logs",
+    "rerun_url": "https://api.github.com/repos/YOUR_USER/your-repo/actions/runs/9876543210/rerun",
+    "pull_requests": [
+      {"number": 3, "head": {"ref": "fix/faster-fee-rounding", "sha": "3333333333333333333333333333333333333333"}, "base": {"ref": "main"}}
+    ]
+  },
+  "repository": {"full_name": "YOUR_USER/your-repo", "default_branch": "main"},
+  "installation": {"id": 12345678},
+  "sender": {"login": "YOUR_USER", "type": "User"}
+}

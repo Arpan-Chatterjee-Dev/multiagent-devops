@@ -1,0 +1,68 @@
+# Shipyard agent policy. TEMPLATE: copy to .shipyard/policy.yaml in your target repo and adapt it.
+#
+# Your policy engine MUST load this file from the DEFAULT BRANCH (main), never from the
+# pull request's head branch. Otherwise a PR could loosen the rules it is judged by.
+# This file is itself a protected path.
+
+version: 1
+
+merge:
+  method: squash
+
+  # Tier 0: the agent may merge on its own only if EVERY condition holds.
+  auto_merge:
+    enabled: true
+    allowed_paths:            # every changed file must match one of these globs
+      - "docs/**"
+      - "*.md"
+    max_changed_lines: 100    # additions + deletions
+    require_ci: success       # the latest CI run on the reviewed head SHA
+    require_review_verdict: approve
+
+  # Tier 2: the agent never merges a PR that touches these, even with green CI and a clean review.
+  # Keep the first two as they are. Replace the two examples with AT LEAST TWO sensitive
+  # folders or files from YOUR repo (auth, payments, database migrations, config, ...).
+  protected_paths:
+    - ".github/workflows/**"
+    - ".shipyard/**"
+    - "src/auth/**"       # example: replace with a sensitive path from your repo
+    - "migrations/**"     # example: replace with a sensitive path from your repo
+
+  # Diffs larger than this always need a human (and get the size/XL label).
+  large_pr_lines: 400
+
+  # Everything that is not Tier 0 or Tier 2 is Tier 1: merge only after a human approves
+  # in the Shipyard dashboard.
+
+ci_triage:
+  categories: [code_bug, flaky_test, dependency, lint, infra_config, unknown]
+  rerun:
+    allowed_categories: [flaky_test]
+    max_reruns_per_run: 1
+  min_confidence_to_act: 0.6   # below this: label needs-human-triage and do nothing else
+
+review:
+  max_inline_comments: 10
+  severities: [critical, high, medium, low, nit]
+  blocking_severities: [critical, high]  # any of these -> REQUEST_CHANGES
+  skip_paths:                            # never sent to the LLM in full (adapt to your repo)
+    - "tests/fixtures/**"
+    - "*.lock"
+
+actions:
+  # The only GitHub write actions the executor may perform.
+  allowed:
+    - post_comment
+    - update_summary_comment
+    - add_labels
+    - submit_review
+    - rerun_failed_jobs
+    - merge
+  # Never, under any circumstances.
+  forbidden:
+    - push_commits
+    - force_push
+    - delete_branch
+    - close_pull_request
+    - edit_workflow_files
+    - change_repository_settings
