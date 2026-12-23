@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from service import github_auth
+from shipyard.github import auth as github_auth
 
 
 @pytest.fixture(autouse=True)

@@ -1,0 +1,3 @@
+pr_review: groq:openai/gpt-oss-120b
+ci_triage: groq:openai/gpt-oss-120b
+supervisor: none

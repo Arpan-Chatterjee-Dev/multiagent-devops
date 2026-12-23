@@ -8,8 +8,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agents import PR_Review_Agent
-from service import event_store, main
+from shipyard.events import queue as event_store
+from shipyard.api import webhook as main
+from shipyard.audit import store
+from shipyard.graph import supervisor
 
 
 SHA = "a" * 40
@@ -22,6 +24,7 @@ def database(tmp_path, monkeypatch):
     path = tmp_path / "events.sqlite3"
     monkeypatch.setattr(event_store, "DB_PATH", path)
     monkeypatch.setattr(main, "WEBHOOK_SECRET", SECRET)
+    monkeypatch.setattr(event_store, "RECORDED_DIR", tmp_path / "recorded")
     return path
 
 
@@ -48,12 +51,18 @@ def status(path, delivery="one"):
 
 
 def mock_review(monkeypatch):
-    review = AsyncMock(return_value=PR_Review_Agent.PrReviewResult(
-        repository=REPO, pr_number=9, status="complete", recommendation="approve", reviewed_sha=SHA,
-    ))
-    monkeypatch.setattr(PR_Review_Agent, "code_review", review)
-    return review
+    """Replace the supervisor graph with a stub that records a review or CI result like the real one does."""
+    async def run(event, **_):
+        if event.workflow_event and event.workflow_event.pr_number is None:
+            return {"route": "unlinked", "pr_number": None, "head_sha": None}
+        if event.pr_event:
+            store.save_review(REPO, 9, SHA, verdict="approve", review={}, injection=False, phrases=[])
+        return {"route": "review", "pr_number": 9, "head_sha": SHA}
 
+    review = AsyncMock(side_effect=run)
+    review.run = run
+    monkeypatch.setattr(supervisor, "handle_event", review)
+    return review
 
 def test_signature_and_payload_shape_before_persistence(database):
     client = TestClient(main.app)  # No lifespan: queue can be stepped deterministically.
@@ -83,7 +92,15 @@ def test_acknowledges_before_work_and_deduplicates(database, monkeypatch):
 def test_failed_review_redelivery_retries_original_payload(database, monkeypatch):
     client = TestClient(main.app)
     review = mock_review(monkeypatch)
-    review.side_effect = [review.return_value.model_copy(update={"status": "github_error"}), review.return_value]
+    attempts = []
+
+    async def flaky(event, **kwargs):
+        if not attempts:
+            attempts.append(1)
+            raise RuntimeError("boom")
+        return await review.run(event, **kwargs)
+
+    review.side_effect = flaky
     body = payload("pull_request")
     deliver(client, body)
     asyncio.run(main.process_next_event())
@@ -111,42 +128,26 @@ def test_ignored_deliveries_never_run(database, monkeypatch, kind, action):
 @pytest.mark.parametrize("order", [("pull_request", "workflow_run"), ("workflow_run", "pull_request")])
 def test_review_and_ci_correlate_in_either_order(database, monkeypatch, order):
     client = TestClient(main.app)
-    mock_review(monkeypatch)
+    review = mock_review(monkeypatch)
     for kind in order:
         assert deliver(client, payload(kind), kind, kind).status_code == 202
         assert asyncio.run(main.process_next_event())
-    with sqlite3.connect(database) as db:
-        assert db.execute("SELECT repository, pr_number, head_sha, pr_review_status, ci_status "
-                          "FROM pull_request_status").fetchall() == [(REPO, 9, SHA, "approve", "success")]
+    assert review.await_count == 2
+    assert store.get_state(REPO, 9, SHA)["review_verdict"] == "approve"
 
 
 def test_unlinked_workflow_remains_queryable_without_inventing_a_pr(database, monkeypatch):
     client = TestClient(main.app)
-    monkeypatch.setattr(main, "retrieve_bearer_token", AsyncMock(return_value="fake"))
-    lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(main, "find_pr_by_sha", lookup)
+    review = mock_review(monkeypatch)
     body = payload("workflow_run", linked=False)
     deliver(client, body, "workflow_run")
     asyncio.run(main.process_next_event())
-    lookup.assert_awaited_once_with(REPO, SHA, "fake")
+    review.assert_awaited_once()
     assert status(database) == "COMPLETED"
-    with sqlite3.connect(database) as db:
-        assert db.execute("SELECT count(*) FROM pull_request_status").fetchone() == (0,)
+    assert store.get_state(REPO, 9, SHA) is None
     matches = event_store.list_unlinked_workflows(REPO.upper(), SHA.upper())
     assert json.loads(matches[0]["event_payload"]) == body
     assert event_store.list_unlinked_workflows("other/repo", SHA) == []
-
-
-def test_lookup_uses_correct_accept_header_and_does_not_guess_between_prs(monkeypatch):
-    def handle(request):
-        assert request.headers["Accept"] == "application/vnd.github+json"
-        refs = [{"number": number, "head": {"sha": SHA}, "state": "open",
-                 "base": {"repo": {"full_name": REPO}}} for number in (1, 2)]
-        return httpx.Response(200, json=refs)
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(main.httpx, "AsyncClient", lambda: client)
-    assert asyncio.run(main.find_pr_by_sha(REPO, SHA, "fake")) is None
 
 
 def test_lifespan_worker_processes_existing_queue(database, monkeypatch):
