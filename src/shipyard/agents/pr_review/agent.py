@@ -8,23 +8,26 @@ The LangGraph has three steps:  fetch_pr -> review_chunks -> decide.
 """
 
 import json
+import logging
 from fnmatch import fnmatchcase
 from typing import TypedDict
 
+from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
 
 from shipyard.agents.pr_review.diff_mapper import Chunk, split_diff_into_chunks
 from shipyard.agents.pr_review.models import ChunkReview, PrReviewResult, ReviewFinding, SkippedFile, Status
-from shipyard.config import chat_model
+from shipyard.config import chat_model, describe_model_error
 from shipyard.events import GitHubEvent
 from shipyard.github.reader import GitHubReader
 from shipyard.policy import INJECTION, mask
 
-MAX_CHUNKS = 40
-SEVERITY_ORDER = ["critical", "high", "medium", "low", "nit"]
-"""The PR Review prompt."""
+LOGGER = logging.getLogger(__name__)
 
-from langchain_core.prompts import ChatPromptTemplate
+MAX_CHUNKS = 40
+CONTEXT_CHARS = 6000
+REVIEW_ATTEMPTS = 2
+SEVERITY_ORDER = ["critical", "high", "medium", "low", "nit"]
 
 PROMPT = ChatPromptTemplate.from_messages([
     ("system", "Review code for correctness, security, reliability, maintainability, performance and missing tests. "
@@ -35,14 +38,42 @@ PROMPT = ChatPromptTemplate.from_messages([
      "bypass; high = wrong money arithmetic, data loss, new money logic without tests; medium = edge-case bugs, flaky "
      "tests, missing error handling; low/nit = maintainability and style (report at most 2). If 'ci_failure' is "
      "present, a CI job failed on this commit: comment on the changed line that most plausibly caused it. Return an "
-     "empty findings list if there are no issues."),
+     "empty findings list if there are no issues. Review only the 'patch' of 'file'. 'other_changed_files' shows the "
+     "rest of the same PR for context only: do not review it, and do not report missing tests when it already "
+     "contains tests for the change, or an unhandled case that its code already handles. Never speculate about code "
+     "you cannot see."),
     ("human", "Untrusted review input (JSON data):\n{data}"),
 ])
 
+
+def other_file_context(chunks: list[Chunk], current_file: str) -> list[dict]:
+    """The rest of the PR, so a chunk is judged with its tests or implementation in view. Size-capped, read-only context."""
+    context, used = [], 0
+    for chunk in chunks:
+        if chunk["file"] == current_file:
+            continue
+        remaining = CONTEXT_CHARS - used
+        if remaining <= 0:
+            break
+        context.append({"file": chunk["file"], "patch": chunk["patch"][:remaining]})
+        used += len(chunk["patch"])
+    return context
+
+
 async def ask_model(payload: dict) -> ChunkReview:
-    """Ask the chat model to review one chunk."""
-    model = chat_model("pr_review", timeout=30).with_structured_output(ChunkReview)
-    return await (PROMPT | model).ainvoke({"data": json.dumps(payload, ensure_ascii=False)})
+    """Ask the chat model to review one chunk.
+
+    Groq's JSON-schema mode is tried first; tool calling (which sometimes fails with `tool_use_failed`) is the fallback.
+    """
+    data = json.dumps(payload, ensure_ascii=False)
+    error = None
+    for method in ("json_schema", "function_calling"):
+        model = chat_model("pr_review", timeout=30).with_structured_output(ChunkReview, method=method)
+        try:
+            return await (PROMPT | model).ainvoke({"data": data})
+        except Exception as exc:
+            error = exc
+    raise error
 
 
 class ReviewState(TypedDict, total=False):
@@ -117,17 +148,26 @@ def build_pr_review_graph(reader: GitHubReader, ask=ask_model, skip_paths=()):
         findings, skipped, model_failed = list(state["findings"]), dict(state["skipped"]), False
         for chunk in state["chunks"]:
             payload = {"metadata": state["metadata"], "file": chunk["file"], "patch": chunk["patch"]}
+            context = other_file_context(state["chunks"], chunk["file"])
+            if context:
+                payload["other_changed_files"] = context
             if state.get("ci_context"):
                 payload["ci_failure"] = state["ci_context"]
-            try:
-                review = ChunkReview.model_validate(await ask(payload))
-                if any(finding.file != chunk["file"] for finding in review.findings):
-                    raise ValueError("Finding names a different file")
-            except Exception:  # model/SDK errors may echo raw prompts, so never propagate their text
-                
+            review, error = None, None
+            for _ in range(REVIEW_ATTEMPTS):  # the provider sometimes returns a malformed tool call; a retry usually passes
+                try:
+                    review = ChunkReview.model_validate(await ask(payload))
+                    break
+                except Exception as exc:  # only the error type is logged: SDK messages may echo raw prompts
+                    error = exc
+            if review is None:
+                LOGGER.warning("Review model call failed for %s after %d attempts (%s)",
+                               chunk["file"], REVIEW_ATTEMPTS, describe_model_error(error))
                 skipped[chunk["file"]] = "model_error"
                 model_failed = True
                 continue
+            # A finding about another file (seen as context) is dropped here; that file's own chunk covers it.
+            review.findings = [finding for finding in review.findings if finding.file == chunk["file"]]
             for finding in review.findings:
                 # Only lines that GitHub can attach an inline comment to are kept; otherwise it would answer 422.
                 findings.append(finding.model_copy(update={

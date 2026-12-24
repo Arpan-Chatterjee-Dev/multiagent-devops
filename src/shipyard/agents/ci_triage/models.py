@@ -77,3 +77,4 @@ class CiTriageResult(BaseModel):
     status: Status
     diagnoses: list[Diagnosis] = Field(default_factory=list)
     evidence: list[LogEvidence] = Field(default_factory=list)
+    raw_diagnoses: list[DiagnosisDraft] = Field(default_factory=list)  # model answers before validation, for the trace

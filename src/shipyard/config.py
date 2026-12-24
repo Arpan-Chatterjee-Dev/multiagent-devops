@@ -32,10 +32,23 @@ def model_for(role: str) -> str:
     return _roles().get(role, DEFAULT_MODEL)
 
 
+DEFAULT_MAX_TOKENS = {"ci_triage": 4000, "pr_review": 4000}
+
+
+def describe_model_error(exc: Exception) -> str:
+    """Error type, HTTP status and provider error code only; the message may echo raw prompts."""
+    body = getattr(exc, "body", None)
+    code = getattr(exc, "code", None) or (body.get("error", {}).get("code") if isinstance(body, dict) else None)
+    return f"{type(exc).__name__}, status {getattr(exc, 'status_code', None)}, code {code}"
+
+
 def chat_model(role: str, **kwargs):
-    """Build the chat model configured for a role."""
+    """Build the chat model configured for a role. Output is capped; override with SHIPYARD_<ROLE>_MAX_TOKENS."""
     from langchain.chat_models import init_chat_model
 
+    cap = int(os.getenv(f"SHIPYARD_{role.upper()}_MAX_TOKENS", DEFAULT_MAX_TOKENS.get(role, 0)))
+    if cap:
+        kwargs.setdefault("max_tokens", cap)
     return init_chat_model(model_for(role), **kwargs)
 
 

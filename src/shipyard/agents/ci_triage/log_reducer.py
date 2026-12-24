@@ -27,7 +27,12 @@ FILE_PATH = r"(?:\./)?[\w@.-]+(?:/[^\s:'\"(),]+)*\.[\w-]+"
 LOCATIONS = (
     re.compile(rf"(?<![\w/\\:])(?P<path>{FILE_PATH}):(?P<line>[1-9]\d{{0,8}})(?::(?P<column>[1-9]\d{{0,8}}))?(?!\d)"),
     re.compile(rf"\bFile ['\"](?P<path>{FILE_PATH})['\"], line (?P<line>[1-9]\d{{0,8}})(?!\d)"),
+    # javac via Maven: /abs/path/File.java:[11,33]
+    re.compile(r"(?P<path>[^\s:\[\]'\"()]+\.java):\[(?P<line>[1-9]\d{0,8}),(?P<column>[1-9]\d{0,8})\]"),
 )
+# Stack frames inside the JDK or test framework are noise that would crowd out the evidence cap.
+FRAMEWORK_FRAME = re.compile(r"^at (?:java\.|javax\.|jdk\.|sun\.|org\.junit\.|org\.opentest4j\.|org\.apache\.maven\.)")
+RUNNER_WORKSPACE = re.compile(r"^/home/runner/work/[^/]+/[^/]+/")
 
 
 def redact(text: str) -> str:
@@ -62,12 +67,12 @@ def extract_evidence(job_id: int, lines: list[tuple[int, str]]) -> list[LogEvide
     evidence, seen = [], set()
     for number, text in lines:
         text = text.strip()[:600]
-        if not text or GENERIC_LINE.fullmatch(text) or text in seen:
+        if not text or GENERIC_LINE.fullmatch(text) or text in seen or FRAMEWORK_FRAME.match(text):
             continue
         references = []
         for pattern in LOCATIONS:
             for match in pattern.finditer(text):
-                path = match["path"].removeprefix("./")
+                path = RUNNER_WORKSPACE.sub("", match["path"]).removeprefix("./")
                 if ".." not in path.split("/"):
                     column = match.groupdict().get("column")
                     references.append(SourceReference(path=path, line=int(match["line"]),

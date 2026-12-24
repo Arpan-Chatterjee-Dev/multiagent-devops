@@ -4,11 +4,11 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
 import sqlite3
+import traceback
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
-import traceback
+from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -19,6 +19,8 @@ from shipyard.events.queue import claim_next_event, finish_event, record_payload
 from shipyard.github.signature import verify_signature
 
 load_dotenv()
+logging.basicConfig(level=logging.WARNING)
+logging.getLogger("shipyard").setLevel(logging.INFO)  # make Shipyard's own INFO/WARNING lines visible in the console
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
 LOGGER = logging.getLogger(__name__)
 PROCESSING_TIMEOUT = 600
@@ -119,9 +121,10 @@ async def process_next_event() -> bool:
                 async with asyncio.timeout(PROCESSING_TIMEOUT):
                     final, unlinked = await _process_event(event)
         except Exception as exc:
+            # Log where it failed (file:line:function) but not the message, which could echo sensitive text.
             where = " <- ".join(f"{Path(f.filename).name}:{f.lineno}:{f.name}"
-                                for f in reversed(traceback.extract_tb(exc._traceback_)[-4:]))
-            LOGGER.warning("Delivery processing failed (%s) at %s", type(exc)._name_, where)
+                                for f in reversed(traceback.extract_tb(exc.__traceback__)[-4:]))
+            LOGGER.warning("Delivery processing failed (%s) at %s", type(exc).__name__, where)
     finished = await asyncio.to_thread(finish_event, delivery_id, claim["claim_token"], final,
                                        unlinked_head_sha=unlinked)
     if not finished:
@@ -137,4 +140,9 @@ async def run_worker() -> None:
                 continue
         except sqlite3.Error as exc:
             LOGGER.warning("Event storage unavailable (%s)", type(exc).__name__)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Keep the worker alive and show why; otherwise the queue silently stops being processed.
+            LOGGER.exception("Worker loop error")
         await asyncio.sleep(0.5)

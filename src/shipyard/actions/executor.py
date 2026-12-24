@@ -7,7 +7,6 @@ single place where the system can change anything on GitHub.
 import hashlib
 import json
 import logging
-import traceback
 
 from shipyard.audit import store
 from shipyard.config import SUMMARY_MARKER
@@ -93,12 +92,17 @@ class Executor:
         try:
             response = await self._dispatch(action)
         except Exception as exc:
-            traceback.print_exc()
             store.release_idempotency_key(key)  # a failed write must stay retryable
-            LOGGER.warning("GitHub write %s failed (%s)", action.type, type(exc).__name__)
-            store.record_execution(status="failed", request=action.params, response={"error": type(exc).__name__}, **meta)
+            error = {"error": type(exc).__name__}
+            http = getattr(exc, "response", None)
+            if http is not None:  # keep GitHub's status and message so a failed write can be diagnosed
+                error["status_code"] = http.status_code
+                error["message"] = mask(http.text[:300])
+            LOGGER.warning("GitHub write %s failed (%s)", action.type, error)
+            store.record_execution(status="failed", request=action.params, response=error, **meta)
             return "failed"
-        status = "skipped_existing" if response.get("skipped") else "sent"
+        # Some endpoints (e.g. add labels) return a JSON list, not an object.
+        status = "skipped_existing" if isinstance(response, dict) and response.get("skipped") else "sent"
         store.record_execution(status=status, request=action.params, response=response, **meta)
         return status
 
