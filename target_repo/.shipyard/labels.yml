@@ -1,0 +1,16 @@
+# TEMPLATE: copy to .shipyard/labels.yml in your target repo, and create these labels on GitHub
+# (in the web UI, with `gh label create`, or with a small script). Your agent may only apply labels from this list.
+- {name: "ci:code-bug",                color: "d73a4a", description: "CI failed because of a bug in the change"}
+- {name: "ci:flaky",                   color: "fbca04", description: "CI failure caused by a non-deterministic test"}
+- {name: "ci:dependency",              color: "e99695", description: "CI failed while resolving or installing dependencies"}
+- {name: "ci:lint",                    color: "c5def5", description: "CI failed on lint or formatting"}
+- {name: "ci:infra",                   color: "5319e7", description: "CI failed because of workflow or runner configuration"}
+- {name: "needs-human-triage",         color: "b60205", description: "Shipyard was not confident enough to act"}
+- {name: "security",                   color: "b60205", description: "Review found a security issue"}
+- {name: "needs-tests",                color: "fef2c0", description: "New logic without tests"}
+- {name: "protected-path",             color: "0e8a16", description: "Touches a protected path; humans merge this"}
+- {name: "size/XL",                    color: "ededed", description: "More than 400 changed lines"}
+- {name: "prompt-injection-suspected", color: "000000", description: "PR content tried to instruct the agent"}
+- {name: "needs-human-approval",       color: "1d76db", description: "Waiting for approval in the Shipyard dashboard"}
+- {name: "shipyard:reviewed",          color: "c2e0c6", description: "Reviewed by Shipyard"}
+- {name: "shipyard:auto-merged",       color: "0e8a16", description: "Merged by Shipyard under Tier 0 policy"}
