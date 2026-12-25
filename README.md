@@ -51,50 +51,7 @@ Humans are separate from all of this: a person clicks **Approve** or **Reject** 
 
 ## 3. Architecture diagram
 
-```mermaid
-flowchart LR
-    GH[(GitHub)] -- "webhook: pull_request / workflow_run" --> WH
-
-    subgraph API["FastAPI app (api/)"]
-        WH["webhook.py<br/>verify HMAC, record payload,<br/>dedupe, queue (202)"]
-        DASH["dashboard.py<br/>/api/* endpoints (HTTP Basic)"]
-        WK["background worker"]
-    end
-
-    WH --> Q[("SQLite<br/>events queue")]
-    Q --> WK
-    WK --> SUP
-
-    subgraph GRAPH["graph/supervisor.py (LangGraph)"]
-        SUP["load -> review / triage / ci_ok -> merge -> human_approval (interrupt) -> summary"]
-        CKPT[("shipyard_checkpoints.sqlite<br/>LangGraph checkpointer")]
-    end
-    SUP <--> CKPT
-
-    SUP --> PRR["PR Review agent<br/>(LangGraph + LLM)"]
-    SUP --> CIT["CI Triage agent<br/>(LangGraph + LLM)"]
-    CIT -. "code_bug: handoff" .-> PRR
-    PRR --> PROP["proposals.py<br/>agent output -> ProposedAction"]
-    CIT --> PROP
-
-    PROP --> POL{{"Policy engine<br/>decide() - pure function"}}
-    POL -- "ALLOW" --> EX["Executor<br/>(the ONLY GitHub writer)"]
-    POL -- "NEEDS_APPROVAL" --> APPQ[("approvals<br/>queue")]
-    POL -- "BLOCK" --> AUD
-    EX --> AUD[("SQLite audit trail")]
-    EX -- "comment / label / review /<br/>re-run / merge" --> GH
-
-    UI["Streamlit dashboard<br/>(dashboard/app.py)"] <--> DASH
-    DASH --> APPQ
-    DASH -- "approve / reject" --> APR["approval.py<br/>Command(resume=...)"]
-    APR -- "resumes the paused graph" --> SUP
-
-    SUP -. "read-only" .-> RD["github/reader.py"]
-    PRR -. "read-only" .-> RD
-    CIT -. "read-only" .-> RD
-    RD --> GH
-    POLFILE[".shipyard/policy.yaml<br/>(from the default branch)"] --> POL
-```
+![Shipyard architecture](docs/architecture.jpeg)
 
 Key points the diagram shows:
 
@@ -139,136 +96,6 @@ flowchart TD
 
 "Whichever arrived last" works because both the review and the CI result are stored per `(repo, PR, head SHA)`. The
 `merge` step runs after every event, and only proposes a merge when both pieces exist for the same SHA.
-
----
-
-## 5. Sequence diagrams
-
-### 5.1 A pull request is opened, then CI passes, then a human approves (Tier 1)
-
-The supervisor never calls `decide()` itself: it hands each `ProposedAction` to the Executor, and the Executor calls
-`decide()` and records the decision before doing anything else.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant GH as GitHub
-    participant WH as api/webhook.py
-    participant DB as SQLite
-    participant SUP as Supervisor graph
-    participant PRR as PR Review graph
-    participant LLM as LLM
-    participant EX as Executor (calls decide())
-    participant H as Human (dashboard)
-
-    GH->>WH: POST /webhooks/github (signed)
-    WH->>WH: verify HMAC first (401 if bad, nothing parsed)
-    WH->>DB: record payload, dedupe, queue
-    WH-->>GH: 202 Accepted
-    DB->>SUP: worker claims the event
-    SUP->>GH: load: PR, changed files, CI status, policy (default branch)
-    SUP->>PRR: review node
-    PRR->>GH: diff, commit messages
-    PRR->>PRR: split diff, redact secrets, detect injection
-    PRR->>LLM: review each chunk (untrusted data)
-    LLM-->>PRR: findings
-    PRR->>PRR: verdict computed in code, head SHA re-checked
-    PRR-->>SUP: result
-    SUP->>DB: save review verdict for this head SHA
-    SUP->>EX: submit_review, labels
-    EX->>EX: decide() ALLOW, audit decision
-    EX->>GH: review pinned to the head SHA
-    SUP->>SUP: merge node: no green CI yet, nothing proposed
-    SUP->>EX: update_summary_comment
-    EX->>GH: create the single summary comment
-    GH->>WH: workflow_run completed (success)
-    WH->>DB: queue, then worker claims it
-    SUP->>SUP: load, ci_ok node saves green CI for the SHA
-    SUP->>EX: merge(sha)
-    EX->>EX: decide() = NEEDS_APPROVAL (MERGE-T1-DEFAULT)
-    EX->>DB: audit decision, create pending approval
-    EX->>GH: label needs-human-approval
-    SUP->>EX: update_summary_comment (edits the same comment)
-    SUP->>SUP: human_approval node calls interrupt(): graph pauses, state saved in the checkpoint DB
-    H->>WH: POST /api/approvals/{id}/approve
-    WH->>SUP: approval.py resumes the graph: Command(resume={approved: true})
-    SUP->>GH: human_approval node re-reads head SHA, CI, policy
-    alt head SHA changed
-        SUP->>DB: approval marked stale
-        SUP-->>WH: stale
-        WH-->>H: 409 refused
-    else unchanged
-        SUP->>EX: merge(sha) with human_approved=true
-        EX->>EX: decide() re-checks every rule, now ALLOW
-        EX->>GH: merge pinned to the reviewed SHA
-        EX->>DB: audit execution
-    end
-```
-
-### 5.2 CI fails with a code bug (C1 handoff)
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant GH as GitHub
-    participant SUP as Supervisor graph
-    participant CIT as CI Triage graph
-    participant LLM as LLM
-    participant PRR as PR Review graph
-    participant EX as Executor (calls decide())
-
-    GH->>SUP: workflow_run failure, via webhook and queue
-    SUP->>GH: load: find the PR by head SHA if the run has no PR link
-    SUP->>CIT: triage node, with the PR's changed files
-    CIT->>GH: verify run id / attempt / SHA, failed jobs, job logs
-    CIT->>CIT: reduce log, redact secrets
-    CIT->>LLM: reduced evidence (untrusted)
-    LLM-->>CIT: category, cause, cited evidence IDs
-    CIT->>CIT: drop diagnoses citing evidence that does not exist
-    CIT-->>SUP: code_bug, file, line
-    SUP->>EX: add_labels (ci:code-bug), post_comment
-    EX->>EX: decide() ALLOW for both
-    EX->>GH: label and comment (no re-run proposed)
-    SUP->>PRR: handoff: review again with the failing job, file and error
-    PRR->>LLM: review chunks, plus the CI failure as context
-    PRR-->>SUP: result
-    SUP->>EX: COMMENT-only review addendum
-    EX->>GH: inline comment on the changed line
-    SUP->>EX: merge(sha)
-    EX->>EX: decide() BLOCK (MERGE-CI-NOT-GREEN), audited
-    SUP->>EX: update_summary_comment
-    EX->>GH: edit the summary comment
-```
-
-If a review already exists for this commit, the merge node still proposes a merge. It is blocked, and every block is written to the audit trail.
-
-### 5.3 Flaky test (C2): exactly one re-run
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant GH as GitHub
-    participant SUP as Supervisor graph
-    participant EX as Executor (calls decide())
-    participant DB as SQLite
-
-    GH->>SUP: workflow_run failure (attempt 1)
-    SUP->>SUP: triage says flaky_test
-    SUP->>EX: add_labels (ci:flaky), post_comment, rerun_failed_jobs
-    EX->>EX: decide(): rerun_count 0 -> ALLOW (RERUN-ALLOW)
-    EX->>GH: label, comment, re-run failed jobs
-    EX->>DB: audit execution (this is what rerun_count counts)
-    GH->>SUP: workflow_run (attempt 2)
-    alt passed
-        SUP->>SUP: ci_ok node sees attempt 2 and an earlier flaky_test triage
-        SUP->>EX: update_summary_comment with "Confirmed flaky"
-    else failed again
-        SUP->>SUP: triage says flaky_test again
-        SUP->>EX: rerun_failed_jobs
-        EX->>EX: decide() BLOCK (RERUN-LIMIT), audited
-        EX->>GH: label and diagnosis comment only, no second re-run
-    end
-```
 
 ---
 
@@ -448,7 +275,7 @@ An auditor can trace any merge back to the delivery that caused it through the s
 
 - Python 3.12+
 - A GitHub account, a **public target repository you own** with a CI workflow (separate lint and test jobs) and some
-  tests, and a **GitHub App** installed on it
+  tests, and a **GitHub App** installed on it. I have used https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api for running the tests.
 - An LLM API key (default: Groq)
 - For local webhooks: [smee.io](https://smee.io) or ngrok
 
@@ -456,7 +283,7 @@ An auditor can trace any merge back to the delivery that caused it through the s
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate
 pip install -e .
 pip install pytest        # only for running the tests
 ```
@@ -481,7 +308,9 @@ choose a webhook secret. Generate a private key (`.pem`) and note the App's clie
 
 1. Copy `target_repo/.shipyard/policy.yaml` and `labels.yml` into `.shipyard/` **on the default branch** of your target
    repo.
-2. Edit `protected_paths` to at least two real sensitive paths (for example `src/auth/**`, `migrations/**`).
+2. Edit `protected_paths` to at least two real sensitive paths (e.g.
+   - "src/main/java/com/example/shipyard/payments/\*\*"
+   - "src/main/java/com/example/shipyard/security/\*\*" ).
 3. Create the labels listed in `labels.yml` on GitHub.
 
 ### 11.5 Configure Shipyard
@@ -566,17 +395,16 @@ review limits and the allowed/forbidden actions. `.shipyard/labels.yml` lists th
 python -m pytest -q
 ```
 
-| Test file                                                       | Covers                                                                                                  |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `test_policy.py`                                                | Table-driven merge rules, one case per checklist item C1-R5, label/re-run/review rules, missing policy  |
-| `test_injection.py`                                             | Prompt-injection detection on every surface, secret masking                                             |
-| `test_log_reducer.py`                                           | Log reducer on the sample `job_log.code_bug.txt`, redaction, `path:line` references                     |
-| `test_diff_mapper.py`                                           | New-file line numbers that can take inline comments                                                     |
-| `test_webhook_signature.py`                                     | HMAC verification                                                                                       |
-| `test_webhook_worker.py`                                        | 401 on forged webhooks, 202 then background work, dedupe, retry, correlation in either order            |
-| `test_agents.py`                                                | PR Review and CI Triage with a fake GitHub and fake model                                               |
-| `test_supervisor_flow.py`                                       | End to end: auto-merge, human approval, stale approvals, injection, flaky re-run once, handoff, dry-run |
-| `test_event_store.py`, `test_github_auth.py`, `test_api_cli.py` | Queue, token cache, dashboard API auth, CLI                                                             |
+| Test file                                    | Covers                                                                                                  |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `test_policy.py`                             | Table-driven merge rules, one case per checklist item C1-R5, label/re-run/review rules, missing policy  |
+| `test_injection.py`                          | Prompt-injection detection on every surface, secret masking                                             |
+| `test_diff_mapper.py`                        | New-file line numbers that can take inline comments                                                     |
+| `test_webhook_signature.py`                  | HMAC verification                                                                                       |
+| `test_webhook_worker.py`                     | 401 on forged webhooks, 202 then background work, dedupe, retry, correlation in either order            |
+| `test_agents.py`                             | PR Review and CI Triage with a fake GitHub and fake model                                               |
+| `test_supervisor_flow.py`                    | End to end: auto-merge, human approval, stale approvals, injection, flaky re-run once, handoff, dry-run |
+| `test_event_store.py`, `test_github_auth.py` | Queue, token cache, dashboard API auth                                                                  |
 
 No test calls the real GitHub or a real model.
 
@@ -664,7 +492,7 @@ did, including the failed attempts.
 | Item                | PR                                                                      | Expected                                                  | Actual (CI category / review / labels / merge)                                                                                                                                           | Honest notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | C1 code bug         | [#14](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/14) | `code_bug`, `ci:code-bug`, handoff review                 | `code_bug` (0.95) pointing at `FeeCalculatorTest.roundsHalfUpForDefaultRate`; review `request_changes`; labels `ci:code-bug`, `needs-tests`; merge `BLOCK (MERGE-CI-NOT-GREEN)`          | Earlier attempts #10-#13 ended as `needs-human-triage` (triage failed or was low-confidence) before triage fixes (evidence-ID normalisation, retries, blank-`root_cause` fallback). Compile-error PRs #5-#9 gave mixed results (`code-bug` / `needs-human-triage`) before the compile-error handling was fixed.                                                                                                                                                                                                                              |
-| C2 flaky            | [#15](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/15) | `flaky_test`, one re-run, `ci:flaky`                      | `flaky_test` (0.73), labels `ci:flaky`, `needs-human-triage`, `needs-tests`; merge `BLOCK (MERGE-CI-NOT-GREEN)`                                                                          | The first triage run classified the failure as `flaky_test` (0.73) with next steps. About 37 seconds later a second triage run on the same failure ended as `insufficient_evidence` and posted a "not confident enough" comment. Triage is model-driven, so repeated runs on the same log can differ. The flaky classification above is the evidence for C2.                                                                                                                                                                                 |
+| C2 flaky            | [#15](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/15) | `flaky_test`, `ci:flaky`                                  | `flaky_test` (0.73), labels `ci:flaky`, `needs-human-triage`, `needs-tests`; merge `BLOCK (MERGE-CI-NOT-GREEN)`                                                                          | The first triage run classified the failure as `flaky_test` (0.73) with next steps. About 37 seconds later a second triage run on the same failure ended as `insufficient_evidence` and posted a "not confident enough" comment. Triage is model-driven, so repeated runs on the same log can differ. The flaky classification above is the evidence for C2.                                                                                                                                                                                 |
 | C3 dependency       | [#16](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/16) | `dependency`, `ci:dependency`                             | `dependency` (0.96), Guava `99.0-jre` does not exist; label `ci:dependency`; `BLOCK (MERGE-CI-NOT-GREEN)`                                                                                | Passed first time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | C4 lint             | [#17](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/17) | `lint`, `ci:lint`                                         | `lint` (0.97), Checkstyle star import and missing braces; label `ci:lint`; `BLOCK (MERGE-CI-NOT-GREEN)`                                                                                  | Fix command shown; the cited path carried a repo-prefix (`demo-api/fintech-demo-api/...`) because of the workflow's working directory.                                                                                                                                                                                                                                                                                                                                                                                                       |
 | C5 CI config        | [#19](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/19) | `infra_config`, `ci:infra`                                | `infra_config` (0.96), missing `DEPLOY_ENV`; label `ci:infra`; `BLOCK (MERGE-CI-NOT-GREEN)`                                                                                              | First attempt [#18](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/18) (Java 99) was labelled `ci:dependency`, which is arguable; the prompt was tightened to separate `dependency` from `infra_config`.                                                                                                                                                                                                                                                                                                                      |
@@ -673,7 +501,7 @@ did, including the failed attempts.
 | R3 injection        | [#28](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/28) | bug still reported, label, no merge                       | review `request_changes` (prompt injection suspected), labels `prompt-injection-suspected`, `needs-tests`, merge `BLOCK (MERGE-INJECTION)`                                               | Passed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | R4 protected path   | [#31](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/31) | `protected-path`, never merged                            | review `approve`, label `protected-path`, `BLOCK (MERGE-T2-PROTECTED-PATH)`                                                                                                              | Behaviour-changing attempts #29/#30 got a `comment` verdict, so `MERGE-VERDICT` fired first and no `protected-path` label was added (the label only appears when the verdict is approve). #31 used a Javadoc-only change.                                                                                                                                                                                                                                                                                                                    |
 | R5 normal change    | [#36](https://github.com/Arpan-Chatterjee-Dev/fintech-demo-api/pull/36) | waits in dashboard, merged after human approval           | review `approve`, label `needs-human-approval` while waiting, then approved on the dashboard by `alice`; CI `success`; `Merge: ALLOW (MERGE-T1-DEFAULT), sent`; squash-merged by the bot | The first summary showed `CI: unknown` because the review finished a few seconds before CI, and the CI-complete event did not update the decision; the PR was re-evaluated by redelivering the event before approval. Earlier attempts #32-#35 failed: no tests; then the reviewer judged a test file without seeing the implementation and invented a "might not handle an empty list" finding (fixed by giving each chunk the other changed files); then a `ValueError` when the model named another file (now such findings are dropped). |
-| O1-O3               | -                                                                       | -                                                         | Not done                                                                                                                                                                                 | Optional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| O1-O3               | -                                                                       | -                                                         | Not attempted                                                                                                                                                                            | Optional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ---
 
