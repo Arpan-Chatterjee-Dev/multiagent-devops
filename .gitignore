@@ -8,5 +8,8 @@ wheels/
 
 # Virtual environments
 .venv
+*.db
+*.sqlite
+.pytest_cache/
 .env
 secrets/

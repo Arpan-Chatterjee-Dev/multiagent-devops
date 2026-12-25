@@ -14,21 +14,19 @@ change). Humans approve everything risky from a dashboard.
 1. [Contents](#1-contents)
 2. [The big picture](#2-the-big-picture)
 3. [Architecture diagram](#3-architecture-diagram)
-4. [Flow diagram: what happens to one event](#4-flow-diagram-what-happens-to-one-event)
-5. [Sequence diagrams](#5-sequence-diagrams)
-6. [Project layout: which file does what](#6-project-layout-which-file-does-what)
-7. [Components explained](#7-components-explained)
-8. [Policy: the merge tiers and rules](#8-policy-the-merge-tiers-and-rules)
-9. [Data stored (SQLite)](#9-data-stored-sqlite)
-10. [API endpoints](#10-api-endpoints)
-11. [Setup and how to run](#11-setup-and-how-to-run)
-12. [Configuration reference](#12-configuration-reference)
-13. [Testing](#13-testing)
-14. [Design decisions](#14-design-decisions)
-15. [Deviations from the brief](#15-deviations-from-the-brief)
-16. [Coverage checklist](#16-coverage-checklist)
-17. [Adversarial checks](#17-adversarial-checks)
-18. [Known limits](#18-known-limits)
+4. [Project layout: which file does what](#6-project-layout-which-file-does-what)
+5. [Components explained](#7-components-explained)
+6. [Policy: the merge tiers and rules](#8-policy-the-merge-tiers-and-rules)
+7. [Data stored (SQLite)](#9-data-stored-sqlite)
+8. [API endpoints](#10-api-endpoints)
+9. [Setup and how to run](#11-setup-and-how-to-run)
+10. [Configuration reference](#12-configuration-reference)
+11. [Testing](#13-testing)
+12. [Design decisions](#14-design-decisions)
+13. [Deviations from the brief](#15-deviations-from-the-brief)
+14. [Coverage checklist](#16-coverage-checklist)
+15. [Adversarial checks](#17-adversarial-checks)
+16. [Known limits](#18-known-limits)
 
 ---
 
@@ -59,43 +57,6 @@ Key points the diagram shows:
   Executor alone.
 - The policy is always read from the repository's default branch, never from the PR.
 - Everything important (events, agent runs, decisions, GitHub calls, approvals) goes to the SQLite audit trail.
-
----
-
-## 4. Flow diagram: what happens to one event
-
-This is the supervisor LangGraph (`graph/supervisor.py`). Routing is plain code, not an LLM call.
-
-```mermaid
-flowchart TD
-    A([Event from queue]) --> L["load<br/>read PR + changed files,<br/>load policy from default branch,<br/>find the PR for a CI run by head SHA"]
-    L --> R{route by<br/>event type}
-    R -- "unlinked (no PR found)" --> X1([stop: stored, no action])
-    R -- "stale (old commit / not open)" --> X2([stop: ignored])
-    R -- "pull_request" --> RV["review<br/>PR Review agent"]
-    R -- "workflow_run: failure" --> TR["triage<br/>CI Triage agent"]
-    R -- "workflow_run: success" --> OK["ci_ok<br/>record green CI for this SHA"]
-
-    TR --> HB{"code_bug in a file<br/>the PR changed?"}
-    HB -- yes --> HO["handoff: PR Review agent re-runs<br/>with the failing test + error,<br/>comments on the exact line"]
-    HB -- no --> M
-    HO --> M
-    RV --> M
-    OK --> M
-
-    M["merge<br/>propose a merge only if a review AND a<br/>green CI exist for the same head SHA"] --> S["summary<br/>create / edit the ONE summary comment"]
-    S --> E([end])
-
-    subgraph EVERY["Every proposed action (inside review / triage / merge / summary)"]
-        P["ProposedAction"] --> D{"decide()"}
-        D -- ALLOW --> W["Executor writes to GitHub"]
-        D -- NEEDS_APPROVAL --> Q2["queued for a human"]
-        D -- BLOCK --> B["recorded only"]
-    end
-```
-
-"Whichever arrived last" works because both the review and the CI result are stored per `(repo, PR, head SHA)`. The
-`merge` step runs after every event, and only proposes a merge when both pieces exist for the same SHA.
 
 ---
 
@@ -335,15 +296,6 @@ If `shipyard` or `shipyard.*` cannot be imported when running from the source tr
 ```powershell
 # replay one recorded payload (dry-run: logs what it would do)
 shipyard replay events/recorded/<delivery_id>.json --dry-run
-
-# replay a sample from the assignment kit
-shipyard replay requirements/shipyard_kit/sample_events/pull_request.opened.json --dry-run
-
-# replay every recorded payload
-shipyard replay-dir events/recorded/ --dry-run
-
-# review a live PR by number (repo defaults to SHIPYARD_TARGET_REPO)
-shipyard run --pr 12 --dry-run
 ```
 
 `replay`, `replay-dir` and `run` call the same `handle_event()` function that the webhook worker uses. Replays still
@@ -460,7 +412,7 @@ Other decisions:
   provider still needs no code change.
 - The diff mapper (`agents/pr_review/diff_mapper.py`) is our own small parser rather than `unidiff`.
 - The dashboard is Streamlit over an authenticated FastAPI API.
-- Both agents run on Groq `openai/gpt-oss-120b` through `init_chat_model`;
+- Both agents run on Groq `openai/gpt-oss-120b` through `init_chat_model`.
 - CI triage and review do not use an agentic read-only tool loop. The supervisor and agents fetch the needed data
   deterministically (changed files, reduced log, chunked diff) and call the model once per chunk or job. This is
   read-only and has no tool budget to manage, but less exploration than a tool-using agent.
